@@ -67,13 +67,14 @@ case "${0##*/}" in
     osascript) cat >/dev/null; echo quit >> "$MOCK_ROOT/actions"; [[ "${MOCK_QUIT_FAIL:-0}" == 0 ]] ;;
     pgrep) exit 1 ;;
     open) echo open >> "$MOCK_ROOT/actions" ;;
+    lsregister) : ;;
     mv)
         if [[ "${MOCK_SWAP_FAIL:-0}" == 1 && "$1" == */new.app ]]; then exit 1; fi
         /bin/mv "$@" ;;
 esac
 MOCK
 chmod +x "$ROOT/bin/mock"
-for command in uname sw_vers xcrun brew git ditto codesign security osascript pgrep open mv; do ln -s mock "$ROOT/bin/$command"; done
+for command in uname sw_vers xcrun brew git ditto codesign security osascript pgrep open lsregister mv; do ln -s mock "$ROOT/bin/$command"; done
 export PATH="$ROOT/bin:$PATH"
 cat > "$ROOT/build-fixture.sh" <<'BUILD'
 #!/bin/bash

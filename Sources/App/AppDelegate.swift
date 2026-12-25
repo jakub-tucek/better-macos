@@ -300,6 +300,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             "spaces": spaces?.savedEnabled == true ? (spaces?.isEnabled == true ? "ready" : "unavailable") : "disabled",
             "clipboardStorage": clipboard == nil ? "disabled" : (clipboard?.history.storagePending == false ? "ready" : "unavailable"),
             "linksDefault": featureOwners.owner(.links, as: LinksModule.self)?.receivesWebLinks == true ? "ready" : "external",
+            "linkHandler": SingleInstance.linkHandlerStatus(),
+            "singleInstance": SingleInstance.otherInstances().isEmpty ? "ready" : "unavailable",
             "windowShortcuts": windowPositions?.shortcutsEnabled == true ? (windowPositions?.shortcutsActive == true && model.windowShortcutIssue == nil ? "ready" : "unavailable") : "disabled",
             "screenEdges": model.matchScreenEdges ? (screenEdges?.isRunning == true ? "ready" : "unavailable") : "disabled",
             "quitGuard": model.quitGuardEnabled ? (quitGuard?.isRunning == true ? "ready" : "unavailable") : "disabled",

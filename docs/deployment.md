@@ -49,7 +49,8 @@ the latest update log. A second in-app update cannot start while that worker is 
 
 Health covers Accessibility, Bluetooth authorization/errors, window shortcuts,
 matched edges, Hold to quit, Spaces, Clipboard storage, Links default ownership
-and host feature errors. It reads state; it does not grant permissions or exercise
+and host feature errors. `linkHandler` and `singleInstance` report another copy receiving links or running;
+they warn without causing rollback. Health reads state; it does not grant permissions or exercise
 hardware. Already-denied permissions are reported, not mistaken for update
 regressions. Watchdog readiness is always required.
 
@@ -84,8 +85,10 @@ IOKit assertions, event taps or gesture execution between processes.
 ## Rollback and interrupted deployment
 
 Receipts and bundles live beside the installation under
-`.better-macos-deployment/transaction-<UUID>/`. Two successful previous bundles are
-retained. Failed/pending transactions remain for recovery; cleanup never selects
+`.better-macos-deployment/transaction-<UUID>/`. The newest successful previous bundle
+is retained as `previous.backup`: without an `.app` name, macOS cannot launch it or send
+it web links. Deployment also quits and renames `.app` backups left by older versions,
+and removes the local build output after success. Failed/pending transactions remain for recovery; cleanup never selects
 unrelated bundles. Receipts identify the installed revision, health result and error.
 
 A failed post-launch check requests normal quit of the new GUI, restores the old

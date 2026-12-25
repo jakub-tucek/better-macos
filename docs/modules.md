@@ -293,6 +293,7 @@ Cleanup describes the relevant owner and path, not proof of live acceptance.
 | [SystemControlLifecycle.swift](../Sources/Core/SystemControlLifecycle.swift) | Shared input/recovery readiness state and cursor reconciliation, not a general plugin lifecycle. |
 | [DisplayRefreshGate.swift](../Sources/Features/Displays/DisplayRefreshGate.swift) | Coalesced display refresh/settling before input or window work resumes. |
 | [SafetyWatchdog.swift](../Sources/App/SafetyWatchdog.swift), [main.swift](../Sources/App/main.swift) | Independent watchdog and helper/CLI entry paths in the same built executable. |
+| [SingleInstance.swift](../Sources/App/SingleInstance.swift) | Second-copy detection, link handoff to the running copy and link-handler health. |
 | [SourceUpdates.swift](../Sources/App/SourceUpdates.swift) | Source-history checks and installer launch; not feature registration or plugin updates. |
 
 Storage has feature owners: `ModuleSettings` stores enable choices, `UISettingsStore`

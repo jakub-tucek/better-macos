@@ -103,8 +103,34 @@ private func runDeploymentProcessRestartTests() {
     expect(written != nil && written == child("read"), "Separate processes preserve aliases, widget order, module choices and staged setup without replaying Apply")
 }
 
+private func runSingleInstanceTests() {
+    let first = SingleInstance.Candidate(pid: 20, launched: Date(timeIntervalSince1970: 1))
+    let second = SingleInstance.Candidate(pid: 10, launched: Date(timeIntervalSince1970: 2))
+    expect(SingleInstance.owner(current: second, others: [first]) == first && SingleInstance.owner(current: first, others: [second]) == nil,
+           "Two copies agree that the earliest launch owns the session")
+    let tied = SingleInstance.Candidate(pid: 30, launched: first.launched)
+    expect(SingleInstance.owner(current: tied, others: [first]) == first && SingleInstance.owner(current: first, others: [tied]) == nil,
+           "Simultaneous launches cannot both exit")
+    let app = URL(fileURLWithPath: "/Applications/Better macOS.app"), backup = URL(fileURLWithPath: "/backup/previous.app")
+    expect(SingleInstance.linkHandlerStatus(handler: app, handlerIdentifier: "id", bundle: app, identifier: "id") == "ready"
+        && SingleInstance.linkHandlerStatus(handler: backup, handlerIdentifier: "id", bundle: app, identifier: "id") == "unavailable"
+        && SingleInstance.linkHandlerStatus(handler: backup, handlerIdentifier: "browser", bundle: app, identifier: "id") == "external",
+        "Health distinguishes another copy receiving links from another browser")
+    var opened: [URL] = [], finished = 0
+    let handoff = InstanceHandoffDelegate(owner: app, open: { urls, owner, done in
+        if owner == app { opened += urls }
+        done()
+    }, finish: { finished += 1 })
+    let link = URL(string: "https://example.com/path")!
+    handoff.application(NSApplication.shared, open: [link])
+    let deadline = Date().addingTimeInterval(2)
+    while finished == 0 && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    expect(opened == [link] && finished == 1, "A second copy forwards its link to the running copy before exiting")
+}
+
 func runDeploymentHealthTests() {
     _ = NSApplication.shared
+    runSingleInstanceTests()
     runDeploymentEndpointTests()
     runDeploymentProcessRestartTests()
     expect(UpdateSessionPolicy().blockers.isEmpty, "Idle update policy permits deployment")

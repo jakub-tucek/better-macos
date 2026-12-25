@@ -34,12 +34,20 @@ class FakeOperations:
         self.quit_count = 0
         self.offline = False
         self.fail_swap = False
+        self.registered = []
+        self.unregistered = []
+
+    def register(self, app):
+        self.registered.append(app)
+
+    def unregister(self, *apps):
+        self.unregistered.extend(apps)
 
     def copy(self, source, target):
         shutil.copytree(source, target)
 
     def replace(self, source, target):
-        if self.fail_swap and source.name == "new.app":
+        if self.fail_swap and source.name == deployment.STAGED:
             raise OSError("swap failed")
         source.rename(target)
 
@@ -96,7 +104,7 @@ class DeploymentTests(unittest.TestCase):
     def test_success_keeps_previous_until_health_and_uses_flushed_baseline(self):
         transaction = self.deploy()
         self.assertEqual(self.revision(), "new")
-        self.assertEqual(deployment.metadata(transaction / "previous.app")["BetterMacOSRevision"], "old")
+        self.assertEqual(deployment.metadata(transaction / deployment.PREVIOUS)["BetterMacOSRevision"], "old")
         self.assertEqual(self.ops.events, ["quit", "launch:new", "health"])
         self.assertEqual(json.loads((transaction / "receipt.json").read_text())["state"], "healthy")
 
@@ -141,7 +149,7 @@ class DeploymentTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Rollback needs attention"):
             self.deploy()
         self.assertEqual(self.revision(), "new")
-        self.assertEqual(len(list(self.root.glob("Applications/.better-macos-deployment/transaction-*/previous.app"))), 1)
+        self.assertEqual(len(list(self.root.glob("Applications/.better-macos-deployment/transaction-*/previous.backup"))), 1)
 
     def test_no_open_keeps_backup_without_claiming_health(self):
         transaction = self.deploy(no_open=True)
@@ -153,10 +161,10 @@ class DeploymentTests(unittest.TestCase):
         self.deploy()
         self.assertEqual(self.ops.events, ["launch:new", "health"])
 
-    def test_only_two_successful_backups_are_kept(self):
+    def test_only_newest_successful_backup_is_kept(self):
         for _ in range(4):
             self.deploy(no_open=True)
-        self.assertEqual(len(list(self.root.glob("Applications/.better-macos-deployment/transaction-*/previous.app"))), 2)
+        self.assertEqual(len(list(self.root.glob("Applications/.better-macos-deployment/transaction-*/previous.backup"))), 1)
 
     def test_health_rejects_old_session_wrong_revision_and_changed_settings(self):
         baseline = report()
@@ -173,6 +181,43 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(deployment.health_failures(value, "new", baseline), [])
         value["checks"]["windowShortcuts"] = "unavailable"
         self.assertTrue(deployment.health_failures(value, "new", baseline))
+
+    def test_retained_bundles_cannot_be_launched_as_apps(self):
+        transaction = self.deploy()
+        self.assertEqual(list(transaction.glob("*.app")), [])
+        self.assertEqual(self.ops.registered, [self.app])
+        self.assertIn(transaction / deployment.PREVIOUS, self.ops.unregistered)
+        self.assertIn(self.new, self.ops.unregistered)
+
+    def legacy_backup(self):
+        store = self.app.parent / ".better-macos-deployment"
+        legacy = store / "transaction-legacy/previous.app"
+        bundle(legacy, "older")
+        return store, legacy
+
+    def test_running_legacy_backup_is_quit_then_retired(self):
+        store, legacy = self.legacy_backup()
+        modified = legacy.parent.stat().st_mtime_ns
+        deployment.retire_launchable_backups(store, self.ops)
+        self.assertEqual(self.ops.events, ["quit"])
+        self.assertFalse(legacy.exists())
+        self.assertTrue(legacy.with_name(deployment.PREVIOUS).is_dir())
+        self.assertEqual(legacy.parent.stat().st_mtime_ns, modified)
+        self.assertIn(legacy, self.ops.unregistered)
+
+    def test_vetoed_legacy_backup_is_left_running(self):
+        store, legacy = self.legacy_backup()
+        self.ops.refuse_quit = True
+        deployment.retire_launchable_backups(store, self.ops)
+        self.assertTrue(legacy.is_dir())
+        self.assertEqual(self.ops.unregistered, [])
+
+    def test_duplicate_copy_never_triggers_rollback(self):
+        baseline = report()
+        baseline["checks"].update(linkHandler="ready", singleInstance="ready")
+        value = report("new", "new-session")
+        value["checks"].update(linkHandler="unavailable", singleInstance="unavailable")
+        self.assertEqual(deployment.health_failures(value, "new", baseline), [])
 
 
 if __name__ == "__main__":

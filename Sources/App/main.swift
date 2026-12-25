@@ -20,7 +20,10 @@ let launchMode = ApplicationLaunchMode(arguments: CommandLine.arguments)
 
 func runGUI(_ mode: ApplicationLaunchMode) {
     let application = NSApplication.shared
-    let delegate = mode.delegate(normal: { AppDelegate() }, probe: { BluetoothReadOnlyProbeDelegate() })
+    let delegate = mode.delegate(normal: {
+        if let owner = SingleInstance.runningOwner()?.bundleURL { return InstanceHandoffDelegate(owner: owner) }
+        return AppDelegate()
+    }, probe: { BluetoothReadOnlyProbeDelegate() })
     application.setActivationPolicy(.accessory)
     application.delegate = delegate
     withExtendedLifetime(delegate) { application.run() }

@@ -12,6 +12,12 @@ import time
 import uuid
 
 BUNDLE_ID = "io.github.jakub-tucek.better-macos"
+# A retained ".app" shares the bundle ID, so macOS could open links with it.
+STAGED, PREVIOUS, FAILED = "new.backup", "previous.backup", "failed.backup"
+LSREGISTER = ("/System/Library/Frameworks/CoreServices.framework/Frameworks/"
+              "LaunchServices.framework/Support/lsregister")
+# Another copy or its registration is not a fault that restoring the old bundle fixes.
+ADVISORY_CHECKS = {"linkHandler", "singleInstance"}
 
 
 def run(*args, env=None, timeout=60):
@@ -47,18 +53,18 @@ def health_failures(report, revision, baseline=None):
         if report.get("configurationHash") != baseline.get("configurationHash"):
             failures.append("Saved configuration changed across restart")
         for key, value in baseline.get("checks", {}).items():
-            if value == "ready" and checks.get(key) != "ready":
+            if key not in ADVISORY_CHECKS and value == "ready" and checks.get(key) != "ready":
                 failures.append(f"Readiness regressed: {key}")
     return failures
 
 
-def prune_backups(store, destination, keep=2):
+def prune_backups(store, destination, keep=1):
     """Bound successful backups; failed transactions remain for recovery."""
     candidates = []
     for path in store.glob("transaction-*/receipt.json"):
         try:
             receipt = json.loads(path.read_text())
-            previous = path.parent / "previous.app"
+            previous = path.parent / PREVIOUS
             if (receipt.get("destination") == str(destination) and receipt.get("state") in ("healthy", "unverified")
                     and previous.is_dir() and not previous.is_symlink()):
                 metadata(previous)
@@ -67,6 +73,28 @@ def prune_backups(store, destination, keep=2):
             continue
     for _, previous in sorted(candidates, reverse=True)[keep:]:
         shutil.rmtree(previous)
+
+
+def retire_launchable_backups(store, operations):
+    """Older deployments kept ".app" backups, which macOS could launch."""
+    names = {"new.app": STAGED, "previous.app": PREVIOUS, "failed.app": FAILED}
+    if store.is_symlink():
+        return
+    for path in sorted(store.glob("transaction-*/*.app")):
+        if path.name not in names or path.is_symlink():
+            continue
+        target = path.with_name(names[path.name])
+        if target.exists():
+            continue
+        try:
+            operations.quit(path)
+            modified = path.parent.stat()
+            operations.replace(path, target)
+            # Rollback picks the newest transaction by directory time.
+            os.utime(path.parent, ns=(modified.st_atime_ns, modified.st_mtime_ns))
+            operations.unregister(path, target)
+        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
+            print(f"Backup copy left in place: {path}: {error}", file=sys.stderr)
 
 
 class NativeOperations:
@@ -104,6 +132,19 @@ class NativeOperations:
             time.sleep(0.5)
         return None
 
+    def register(self, app):
+        try:
+            run(shutil.which("lsregister") or LSREGISTER, "-f", str(app))
+        except RuntimeError as error:
+            print(f"Could not register {app} with macOS: {error}", file=sys.stderr)
+
+    def unregister(self, *apps):
+        for app in apps:
+            try:
+                run(shutil.which("lsregister") or LSREGISTER, "-u", str(app))
+            except RuntimeError:
+                pass  # Unregistered paths also report failure.
+
     def launch(self, app):
         run("open", str(app))
 
@@ -134,7 +175,7 @@ def deploy(bundle, destination, operations, *, no_open=False, legacy_bootstrap=F
         raise RuntimeError("Deployment storage must not be a symlink")
     transaction = store / ("transaction-" + uuid.uuid4().hex)
     transaction.mkdir(mode=0o700)
-    staged, previous = transaction / "new.app", transaction / "previous.app"
+    staged, previous = transaction / STAGED, transaction / PREVIOUS
     receipt = {"destination": str(destination), "revision": info.get("BetterMacOSRevision"), "state": "staging"}
 
     def record(state, **extra):
@@ -176,6 +217,9 @@ def deploy(bundle, destination, operations, *, no_open=False, legacy_bootstrap=F
             raise
         published = True
         record("published")
+        # Register the replacement first so the default browser always has an owner.
+        operations.register(destination)
+        operations.unregister(previous, staged)
         if no_open:
             record("unverified")
             print(f"Installed without launch; health unverified. Rollback retained: {previous}")
@@ -189,6 +233,8 @@ def deploy(bundle, destination, operations, *, no_open=False, legacy_bootstrap=F
                 print("Existing/unqualified conditions: " + ", ".join(warnings))
             if previous.exists():
                 print(f"Rollback retained: {previous}")
+        if bundle != destination:
+            operations.unregister(bundle)
         try:
             prune_backups(store, destination)
         except OSError as error:
@@ -198,8 +244,10 @@ def deploy(bundle, destination, operations, *, no_open=False, legacy_bootstrap=F
         if published and previous.exists():
             try:
                 operations.quit(destination)  # Never replace a live or vetoing GUI.
-                operations.replace(destination, transaction / "failed.app")
+                operations.replace(destination, transaction / FAILED)
                 operations.replace(previous, destination)
+                operations.register(destination)
+                operations.unregister(transaction / FAILED)
                 operations.launch(destination)
                 record("rolled-back", error=str(error))
             except BaseException as rollback_error:
@@ -249,9 +297,10 @@ def main():
             candidates = []
             for receipt_path in (destination.parent / ".better-macos-deployment").glob("transaction-*/receipt.json"):
                 receipt = json.loads(receipt_path.read_text())
-                previous = receipt_path.parent / "previous.app"
-                if receipt.get("destination") == str(destination) and previous.is_dir():
-                    candidates.append(previous)
+                for name in (PREVIOUS, "previous.app"):
+                    previous = receipt_path.parent / name
+                    if receipt.get("destination") == str(destination) and previous.is_dir():
+                        candidates.append(previous)
             if not candidates:
                 raise RuntimeError("No retained rollback bundle")
             bundle = max(candidates, key=lambda path: path.parent.stat().st_mtime)
@@ -292,9 +341,15 @@ def main():
                 helper = Path(temp) / "better-macos"
                 shutil.copy2(operations.helper, helper)
                 operations.helper = helper
+                retire_launchable_backups(destination.parent / ".better-macos-deployment", operations)
+                if not bundle.exists():
+                    bundle = bundle.with_name(PREVIOUS)
                 deploy(bundle, destination, operations, no_open=args.no_open)
         else:
+            retire_launchable_backups(destination.parent / ".better-macos-deployment", operations)
             deploy(bundle, destination, operations, no_open=args.no_open, legacy_bootstrap=args.legacy_bootstrap)
+            if not args.bundle:
+                shutil.rmtree(bundle)  # A second launchable copy of the installed app.
     finally:
         lock.rmdir()
 
